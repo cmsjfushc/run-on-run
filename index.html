@@ -4,15 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Run-On Run</title>
-<meta name="claude:search" content="Run-On Run is an arcade maze-chase grammar game. Players read a sentence with a missing joining word, then steer through a neon maze to the right conjunction (and, but, so, or), with or without a comma, while dodging pink drones. Retro arcade look with glowing blue walls, chiptune music, streak bonuses, a star power-up that shields you for a few seconds, and a high score. A compound-sentence and comma-splice practice game for students.">
+<meta name="claude:search" content="Run-On Run is an arcade maze-chase grammar game. Players read a sentence with a missing joining word, then steer through a neon maze to the right conjunction (and, but, so, or), with or without a comma, while dodging pink drones. Retro arcade look with glowing blue walls, chiptune music, streak bonuses, a star power-up that shields you for a few seconds, and an online top-10 leaderboard. A compound-sentence and comma-splice practice game for students.">
 <style>
   html, body { margin: 0; background: #070914; overflow: hidden; overscroll-behavior: none; touch-action: none; }
   body { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #lb { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(540px, 92vw); max-height: 92vh; overflow: auto;
+    box-sizing: border-box; padding: 22px 24px; background: #0e1226; color: #fff; border: 2px solid #4de1ff; border-radius: 14px;
+    box-shadow: 0 0 26px rgba(77,225,255,.45); font: bold 16px "Trebuchet MS", "Segoe UI", Arial, sans-serif; touch-action: auto; text-align: center; }
+  #lb[hidden], #lb [hidden] { display: none; }
+  #lb h2 { margin: 0 0 4px; font: 900 34px "Arial Black", Impact, "Trebuchet MS", Arial, sans-serif; color: #ffd24a; letter-spacing: 1px; }
+  #lb .sub { margin: 0 0 14px; color: #b9c4e6; font-weight: normal; }
+  #lb form { display: flex; gap: 8px; margin: 0 0 6px; }
+  #lb input { flex: 1; min-width: 0; font: bold 18px "Courier New", Consolas, monospace; padding: 10px 12px; border-radius: 8px; border: 2px solid #ffd24a;
+    background: #1a2146; color: #fff; text-transform: uppercase; }
+  #lb button { font: bold 16px "Courier New", Consolas, monospace; padding: 10px 16px; min-height: 44px; border-radius: 8px; border: 0; cursor: pointer; background: #ffd24a; color: #0b0e1d; }
+  #lb button.alt { background: #4de1ff; width: 100%; margin-top: 14px; }
+  #lb button:disabled { opacity: .5; cursor: default; }
+  #lb :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #lb .note { min-height: 20px; margin: 4px 0 10px; color: #9fb0d8; font-size: 14px; }
+  #lb ol { list-style: none; margin: 0; padding: 0; font: bold 17px "Courier New", Consolas, monospace; }
+  #lb li { display: grid; grid-template-columns: 2.4em minmax(0, 1fr) auto; gap: 10px; padding: 6px 10px; border-radius: 6px; text-align: left; }
+  #lb li:nth-child(odd) { background: rgba(91,124,255,.1); }
+  #lb li .n { color: #4de1ff; } #lb li .s { color: #ffd24a; }
+  #lb li.me { background: rgba(99,240,138,.22); color: #63f08a; }
+  #lb li:nth-child(1) .n { color: #ffd24a; }
   canvas { display: block; touch-action: none; border-radius: 10px; box-shadow: 0 0 0 2px #2a3566, 0 0 34px rgba(77,225,255,.28); }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="lb" hidden role="dialog" aria-labelledby="lbTitle">
+  <h2 id="lbTitle">TOP 10</h2>
+  <p class="sub" id="lbSub">The best Run-On Run scores from everyone who plays.</p>
+  <form id="lbForm" hidden>
+    <input id="lbName" maxlength="12" autocomplete="nickname" placeholder="Your name" aria-label="Your name for the leaderboard">
+    <button id="lbSave" type="submit">SAVE</button>
+  </form>
+  <p class="note" id="lbNote"></p>
+  <ol id="lbList"></ol>
+  <button class="alt" id="lbClose" type="button">PLAY AGAIN</button>
+</div>
 <script>
 'use strict';
 // Run-On Run: a maze chase. Read the sentence, run to the joining word that fits (with or without a comma),
@@ -253,6 +284,7 @@ function reset() {
   misses = []; deck = []; solved = null; nextAt = 0;
   bits = []; floats = []; party = null;
   power = null; powerNext = POWER_EVERY; invUntil = 0;
+  saved = false; myRow = null;
   music.step = 0; music.next = 0;
   sentence = draw1();
   places();
@@ -459,6 +491,84 @@ function update(dt) {
   }
 }
 
+// ---------- leaderboard ----------
+// Scores live in a Supabase table. The key below is the project's publishable key: it is meant to be public,
+// and the table's rules only let visitors read the board and add a score (no editing or deleting).
+const SB_URL = 'https://gvkqasyiopilekggudkl.supabase.co', SB_KEY = 'sb_publishable_KsTFYm9wnwCbkJHC_gENHg_y7hV3jeQ';
+const SB_TABLE = SB_URL + '/rest/v1/scores';
+const $ = id => document.getElementById(id);
+let boardFrom = 'title', saved = false, myRow = null;
+try { $('lbName').value = localStorage.getItem('runOnRunName') || ''; } catch (e) {}
+const cleanName = t => t.replace(/[^A-Za-z0-9 ]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12).toUpperCase();
+
+async function loadBoard() {
+  const list = $('lbList');
+  try {
+    const res = await fetch(SB_TABLE + '?select=name,score,created_at&order=score.desc,created_at.asc&limit=10', { headers: { apikey: SB_KEY } });
+    if (!res.ok) throw new Error(res.status);
+    const rows = await res.json();
+    list.textContent = '';
+    if ($('lbNote').textContent === 'Loading...') $('lbNote').textContent = '';
+    if (!rows.length) { $('lbNote').textContent = 'No scores yet. Be the first!'; return; }
+    let marked = false;
+    rows.forEach((row, i) => {
+      const li = document.createElement('li');
+      for (const [cls, val] of [['n', (i + 1) + '.'], ['', row.name], ['s', String(row.score)]]) {
+        const sp = document.createElement('span'); if (cls) sp.className = cls; sp.textContent = val; li.appendChild(sp);
+      }
+      if (!marked && myRow && row.name === myRow.name && row.score === myRow.score) { li.className = 'me'; marked = true; }
+      list.appendChild(li);
+    });
+    if (myRow && !marked) $('lbNote').textContent = 'Saved! ' + myRow.score + ' did not make the top 10 this time. Keep going!';
+  } catch (e) {
+    list.textContent = '';
+    $('lbNote').textContent = 'Could not reach the leaderboard. Check your internet connection.';
+  }
+}
+function openBoard() {
+  boardFrom = state === 'title' ? 'title' : 'end';
+  state = 'board';
+  const canSave = boardFrom === 'end' && score > 0 && !saved;
+  $('lbForm').hidden = !canSave;
+  $('lbSub').textContent = canSave ? 'You scored ' + score + '. Type your name to put it on the board.' : 'The best Run-On Run scores from everyone who plays.';
+  $('lbNote').textContent = 'Loading...';
+  $('lbClose').textContent = boardFrom === 'end' ? 'PLAY AGAIN' : 'BACK';
+  $('lb').hidden = false;
+  if (canSave) $('lbName').focus({ preventScroll: true }); else $('lbClose').focus({ preventScroll: true });
+  loadBoard();
+}
+function closeBoard() {
+  $('lb').hidden = true;
+  if (document.activeElement) document.activeElement.blur();
+  if (boardFrom === 'end') { reset(); sfx('start'); } else state = 'title';
+}
+$('lbForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = cleanName($('lbName').value);
+  if (!name) { $('lbNote').textContent = 'Type a name first: letters, numbers and spaces.'; $('lbName').focus(); return; }
+  $('lbName').value = name;
+  try { localStorage.setItem('runOnRunName', name); } catch (err) {}
+  $('lbSave').disabled = true; $('lbNote').textContent = 'Saving...';
+  try {
+    const res = await fetch(SB_TABLE, {
+      method: 'POST',
+      headers: { apikey: SB_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      body: JSON.stringify({ name, score, joined: Math.min(done, 200), won: state === 'board' && overText === 'Every sentence is joined.' })
+    });
+    if (!res.ok) throw new Error(res.status);
+    saved = true; myRow = { name, score };
+    $('lbForm').hidden = true;
+    $('lbNote').textContent = 'Saved!';
+    $('lbSub').textContent = 'Nice run, ' + name + '! Your score is on the board.';
+    sfx('next');
+    $('lbClose').focus({ preventScroll: true });
+    loadBoard();
+  } catch (err) {
+    $('lbNote').textContent = 'Could not save your score. Check your internet connection and try again.';
+  } finally { $('lbSave').disabled = false; }
+});
+$('lbClose').addEventListener('click', closeBoard);
+
 // ---------- input ----------
 const DIRS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
 function turn(dx, dy) {
@@ -474,11 +584,19 @@ function action() {
   if (state === 'title') {
     if (page < PAGES - 1) { page++; sfx('step'); } else { reset(); sfx('start'); }
   }
-  else if ((state === 'over' || state === 'won') && now - endAt > 0.6) { reset(); sfx('start'); }
+  else if ((state === 'over' || state === 'won') && now - endAt > 0.6) { openBoard(); sfx('step'); }
 }
 addEventListener('keydown', e => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
   audioOn();
+  if (state === 'board') {
+    // typing a name: leave the keys to the box (Enter saves). Otherwise Space, Enter or Escape closes the board.
+    if (e.target.tagName === 'INPUT') { if (k === 'Escape') e.target.blur(); return; }
+    if (e.target.tagName === 'BUTTON' && (k === ' ' || k === 'Enter')) return;
+    if (k === ' ' || k === 'Enter' || k === 'Escape') { e.preventDefault(); if (!e.repeat) closeBoard(); }
+    return;
+  }
+  if (state === 'title' && k === 'l') { openBoard(); return; }
   if (state === 'title' && (k === 'ArrowLeft' || k === 'a')) { e.preventDefault(); pageBack(); }
   else if (state === 'title' && (k === 'ArrowRight' || k === 'd')) { e.preventDefault(); if (page < PAGES - 1) action(); }
   else if (DIRS[k]) { e.preventDefault(); turn(DIRS[k][0], DIRS[k][1]); }
@@ -774,7 +892,7 @@ function drawOverlay() {
       ['', 6, ink, 'bold', 14],
       [last ? 'PRESS SPACE TO BEGIN' : 'PRESS SPACE FOR MORE', 20, blink, 'bold', 6, ARC],
       [dots, 15, CYAN, 'bold', 2, ARC],
-      [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME', 13, soft, 'bold', 0, ARC]
+      [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME     L: TOP 10', 13, soft, 'bold', 0, ARC]
     ]), 380);
   } else if (state === 'over' || state === 'won') {
     const won = state === 'won';
@@ -790,8 +908,10 @@ function drawOverlay() {
       misses.slice(-4).forEach(m => L.push([m, 16, ink, 'bold', 0]));
       L[L.length - 1][4] = 12;
     }
-    L.push(['PRESS SPACE TO PLAY AGAIN', 19, blink, 'bold', 0, ARC]);
+    L.push([score > 0 ? 'PRESS SPACE TO SAVE YOUR SCORE' : 'PRESS SPACE FOR THE TOP 10', 19, blink, 'bold', 0, ARC]);
     panel(L);
+  } else if (state === 'board') {
+    ctx.fillStyle = 'rgba(5,7,18,.75)'; ctx.fillRect(0, 0, W, H);
   } else if (now < freezeUntil) {
     const gx = W / 2, gy = MY + MR * S / 2 - 46;
     ctx.fillStyle = 'rgba(11,14,29,.85)'; rr(gx - 96, gy - 19, 192, 38, 8);
@@ -823,7 +943,7 @@ window.__runOnRun = {
   get solved() { return solved; }, get left() { return left; }, get done() { return done; }, get mistakes() { return mistakes; },
   get lives() { return lives; }, get msg() { return msg && msg.text; }, get misses() { return misses; },
   get score() { return score; }, get hi() { return hi; }, get streak() { return streak; }, get party() { return party; },
-  get muted() { return muted; }, get power() { return power; }, get invUntil() { return invUntil; }, spawnPower, get lifeBonus() { return lifeBonus; },
+  get muted() { return muted; }, get power() { return power; }, openBoard, get saved() { return saved; }, get invUntil() { return invUntil; }, spawnPower, get lifeBonus() { return lifeBonus; },
   bank: BANK, pads: PADS, wall, MC, MR, START, turn, action, pick, update,
   setSentence(i) { sentence = BANK[i]; solved = null; },            // test helpers
   parkDrones() { for (const d of drones) d.stunUntil = Infinity; },

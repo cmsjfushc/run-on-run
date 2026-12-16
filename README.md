@@ -4,4 +4,6 @@ An arcade maze-chase grammar game. Read the sentence at the top, then run to the
 
 **Play it:** https://cmsjfushc.github.io/run-on-run/
 
+At the end of a run, type your name to put your score on the online top-10 board (press L on the title screen to see it). Scores are stored in Supabase; the page uses the project's public publishable key, and the table only allows reading scores and adding new ones.
+
 Controls: arrow keys or WASD to steer, Space to continue, Enter to skip the intro, M to mute. Swipe on a phone or tablet.
