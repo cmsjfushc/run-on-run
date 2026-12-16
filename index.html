@@ -575,6 +575,13 @@ const SB_TABLE = SB_URL + '/rest/v1/scores';
 const $ = id => document.getElementById(id);
 let boardFrom = 'title', saved = false, myRow = null, pausedAt = 0;
 try { $('lbName').value = localStorage.getItem('runOnRunName') || ''; } catch (e) {}
+// The same rude-word check the database runs (private.clean_name), so players get a friendly message first.
+// Digits that look like letters count as those letters (3 = e) and doubled letters still match.
+const RUDE_ANY = /f+u+c+k+|f+u+k+|f+c+k+|s+h+i+t+|c+u+n+t+|b+i+t+c+h+|n+i+g+g+e+r+|n+i+g+g+a+|n+i+g+a+|f+a+g+g+o+t+|w+h+o+r+e+|s+l+u+t+|p+u+s+s+y+|p+e+n+i+s+|v+a+g+i+n+a+|p+o+r+n+|r+e+t+a+r+d+|t+w+a+t+|b+a+s+t+a+r+d+|a+s+s+h+o+l+e+|d+i+l+d+o+|j+i+z+z+|p+i+s+s+|h+i+t+l+e+r+|n+a+z+i+|k+k+k+|m+o+t+h+e+r+f+|b+l+o+w+j+o+b+|b+o+n+e+r+|h+o+r+n+y+|n+u+d+e+|n+a+k+e+d+|m+o+l+e+s+t+/, RUDE_WORD = /(^| )(a+s+s+|a+r+s+e+|f+a+g+|f+a+g+s+|d+i+c+k+|c+o+c+k+|c+u+m+|t+i+t+|t+i+t+s+|b+o+o+b+|b+o+o+b+s+|s+e+x+|a+n+a+l+|r+a+p+e+|r+a+p+i+s+t+|p+e+d+o+|w+a+n+k+|h+o+e+|h+o+e+s+|c+r+a+p+|d+a+m+n+|h+e+l+l+|s+u+c+k+|s+u+c+k+s+|k+y+s+|h+o+|n+i+g+|c+o+o+n+|s+p+i+c+|c+h+i+n+k+|k+i+k+e+|d+y+k+e+|t+r+a+n+n+y+)( |$)/;
+const politeName = t => {
+  const n = t.toLowerCase().replace(/[01345789]/g, d => 'oi?eas?tbg'[d]);
+  return !RUDE_ANY.test(n.replace(/ /g, '')) && !RUDE_WORD.test(n);
+};
 const cleanName = t => t.replace(/[^A-Za-z0-9 ]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12).toUpperCase();
 
 async function loadBoard() {
@@ -633,6 +640,7 @@ $('lbForm').addEventListener('submit', async e => {
   e.preventDefault();
   const name = cleanName($('lbName').value);
   if (!name) { $('lbNote').textContent = 'Type a name first: letters, numbers and spaces.'; $('lbName').focus(); return; }
+  if (!politeName(name)) { $('lbNote').textContent = 'That name is not allowed. Please pick a different one.'; $('lbName').select(); return; }
   $('lbName').value = name;
   try { localStorage.setItem('runOnRunName', name); } catch (err) {}
   $('lbSave').disabled = true; $('lbNote').textContent = 'Saving...';
@@ -642,6 +650,7 @@ $('lbForm').addEventListener('submit', async e => {
       headers: { apikey: SB_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
       body: JSON.stringify({ name, score, joined: Math.min(done, 1000), won: false })
     });
+    if (res.status === 400) { $('lbNote').textContent = 'That name is not allowed. Please pick a different one.'; $('lbName').select(); return; }
     if (!res.ok) throw new Error(res.status);
     saved = true; myRow = { name, score };
     $('lbForm').hidden = true;
@@ -1043,7 +1052,7 @@ window.__runOnRun = {
   get solved() { return solved; }, get level() { return level; }, get done() { return done; }, get mistakes() { return mistakes; },
   get lives() { return lives; }, get msg() { return msg && msg.text; }, get misses() { return misses; },
   get score() { return score; }, get hi() { return hi; }, get streak() { return streak; }, get party() { return party; },
-  get muted() { return muted; }, get power() { return power; }, openBoard, get saved() { return saved; }, get invUntil() { return invUntil; }, spawnPower,
+  get muted() { return muted; }, get power() { return power; }, openBoard, get saved() { return saved; }, politeName, get invUntil() { return invUntil; }, spawnPower,
   bank: BANK, pads: PADS, wall, MC, MR, START, turn, action, pick, update,
   setSentence(i) { sentence = BANK[i]; solved = null; },            // test helpers
   parkDrones() { for (const d of drones) d.stunUntil = Infinity; },
