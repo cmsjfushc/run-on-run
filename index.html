@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Run-On Run</title>
-<meta name="claude:search" content="Run-On Run is an arcade maze-chase grammar game. Players read a sentence with a missing joining word, then steer through a neon maze to the right conjunction (and, but, so, or), with or without a comma, while dodging pink drones. Retro arcade look with glowing blue walls, chiptune music, streak bonuses, a star power-up that shields you for a few seconds, and an online top-10 leaderboard. A compound-sentence and comma-splice practice game for students.">
+<meta name="claude:search" content="Run-On Run is an arcade maze-chase grammar game. Players read a sentence with a missing joining word, then steer through a neon maze to the right conjunction (and, but, so, or), with or without a comma, while dodging pink drones. Retro arcade look with glowing blue walls, chiptune music, endless levels that keep getting harder, streak bonuses, a star power-up that shields you for a few seconds, and an online top-10 leaderboard. A compound-sentence and comma-splice practice game for students.">
 <style>
   html, body { margin: 0; background: #070914; overflow: hidden; overscroll-behavior: none; touch-action: none; }
   body { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
@@ -53,16 +53,18 @@ const W = 884, HUD = 44, BOARD = 520, MSGH = 48, H = HUD + BOARD + MSGH;
 const BANNER = 96;                         // the strip above the maze that shows the sentence
 const MC = 23, MR = 11, S = 38;            // maze columns, rows, square size
 const MX = (W - MC * S) / 2, MY = HUD + BANNER + 3;
-const GOAL = 12, MAX_LEFT = 15, LIVES = 3;
+const LIVES = 3;                                // three drone hits end the run; nothing else does
+// endless: every PER_LEVEL sentences joined is a new level, with faster drones and harder sentences
+const PER_LEVEL = 5;
 const PLAYER_SPEED = 6;                    // squares a second
-const DRONE_START = 3.7, DRONE_FASTER = 0.13, DRONE_MAX = 5.3;
+const DRONE_START = 3.6, DRONE_FASTER = 0.25, DRONE_MAX = 5.6;
 // the first star appears after 10 s of play and shields you for 5 s; once the shield wears off,
 // the next star comes after a 15 s cooldown. A star nobody has taken stays on the board.
 const POWER_EVERY = 10, POWER_TIME = 5, POWER_COOLDOWN = 15;
-const STUN = 2.6, SOLVED_SHOW = 1.3, GET_READY = 1.2, THIRD_DRONE_AT = 4;
-// score: a right answer, a little more for each right answer in a row, a big bonus every fourth in a row,
-// and a bonus for each life left at the end of a winning run
-const PTS_RIGHT = 100, PTS_STEP = 25, STEP_CAP = 8, STREAK_AT = 4, PTS_STREAK = 500, PTS_LIFE = 200;
+const SOLVED_SHOW = 1.3, GET_READY = 1.2;
+// score: 100 a right answer for each level, a little more for each right answer in a row,
+// a big bonus every fourth in a row, and a bonus for reaching each new level
+const PTS_RIGHT = 100, PTS_STEP = 25, STEP_CAP = 8, STREAK_AT = 4, PTS_STREAK = 500, PTS_LEVEL = 250;
 const FONT = '"Trebuchet MS", "Segoe UI", Arial, sans-serif';
 const ARC = '"Courier New", Consolas, monospace';                  // scoreboard lettering
 const BIG = '"Arial Black", Impact, "Trebuchet MS", Arial, sans-serif';
@@ -100,12 +102,13 @@ const PADS = [
   { x: 15, y: 7, word: 'or', comma: true }, { x: 21, y: 9, word: 'but', comma: true }
 ];
 const START = { x: 11, y: 5 };
-const DRONE_HOMES = [{ x: 1, y: 5 }, { x: 21, y: 5 }, { x: 11, y: 1 }];
+const DRONE_HOMES = [{ x: 1, y: 5 }, { x: 21, y: 5 }, { x: 11, y: 1 }, { x: 11, y: 9 }];
 
 // ---------- sentences ----------
 // a + joining word + b.  full: is b a full sentence (so a comma is needed)?  ok: the joining words that fit.
 const JOB = { and: 'adds another idea', but: 'shows a contrast', so: 'shows a result', or: 'gives a choice' };
-const BANK = [
+// Level 1 and 2 use the easy set. Medium sentences join at level 3, hard ones at level 5.
+const EASY = [
   // two full sentences: comma + joining word
   ['I was tired', 'I went to bed early.', true, 'so and'],
   ['The bell rang', 'we ran to class.', true, 'and so'],
@@ -135,10 +138,49 @@ const BANK = [
   ['They searched the gym', 'found nothing.', false, 'but'],
   ['Students may read', 'write quietly.', false, 'or'],
   ['The chef smiled', 'said nothing.', false, 'but and']
-].map(([a, b, full, ok]) => {
+];
+const MEDIUM = [
+  ['The movie was long', 'nobody fell asleep.', true, 'but'],
+  ['Our team practiced every day', 'we won the final game.', true, 'so and'],
+  ['You can join the art club', 'you can try out for the band.', true, 'or'],
+  ['The wifi stopped working', 'we played a board game instead.', true, 'so'],
+  ['Ana forgot her lunch', 'her friend shared a sandwich.', true, 'so and'],
+  ['The puppy looked tiny', 'it barked like a big dog.', true, 'but'],
+  ['Take an umbrella', 'you will get soaked.', true, 'or'],
+  ['The library was closed', 'we studied at the cafe.', true, 'so'],
+  ['The river flooded', 'the bridge was closed for a week.', true, 'so and'],
+  ['My uncle can fix cars', 'he cannot fix bikes.', true, 'but'],
+  ['The coach blew the whistle', 'started the race.', false, 'and'],
+  ['Leo studied the map', 'still got lost.', false, 'but'],
+  ['We can paint the fence', 'wash the car.', false, 'or'],
+  ['Grandma baked cookies', 'shared them with the class.', false, 'and'],
+  ['The bird flapped its wings', 'could not fly.', false, 'but'],
+  ['You can sit by the window', 'stand near the door.', false, 'or'],
+  ['The kids built a fort', 'played in it all day.', false, 'and']
+];
+const HARD = [
+  ['The scientist checked the data twice', 'the results still looked strange.', true, 'but'],
+  ['The storm knocked out the power', 'the whole street went dark.', true, 'so and'],
+  ['Every student finished the test early', 'the teacher gave them free time.', true, 'so'],
+  ['The new phone was expensive', 'my parents bought it anyway.', true, 'but'],
+  ['The volcano had been quiet for years', 'scientists kept watching it.', true, 'but'],
+  ['Finish your chores before dinner', 'you will not get dessert.', true, 'or'],
+  ['The ice on the pond was thin', 'nobody went skating.', true, 'so'],
+  ['The players on the other team were taller', 'our team was faster.', true, 'but'],
+  ['We could take the train to the city', 'my aunt could drive us.', true, 'or'],
+  ['The astronaut floated to the window', 'looked down at the Earth.', false, 'and'],
+  ['My sister practiced the piano for hours', 'still forgot the last song.', false, 'but'],
+  ['The class can visit the science museum', 'take a trip to the zoo.', false, 'or'],
+  ['The chef chopped the onions', 'tossed them into the hot pan.', false, 'and'],
+  ['The runner tripped on the last turn', 'finished the race anyway.', false, 'but'],
+  ['Students can write a poem', 'draw a comic about the story.', false, 'or'],
+  ['The cat knocked over the plant', 'ran under the bed.', false, 'and']
+];
+const BANK = [[EASY, 1], [MEDIUM, 2], [HARD, 3]].flatMap(([list, tier]) => list.map(([a, b, full, ok]) => {
   ok = ok.split(' ');
-  return { a, b, full, ok, text: a + (full ? ', ' : ' ') + ok[0] + ' ' + b };
-});
+  return { a, b, full, ok, tier, text: a + (full ? ', ' : ' ') + ok[0] + ' ' + b };
+}));
+const maxTier = () => level >= 5 ? 3 : level >= 3 ? 2 : 1;
 
 // ---------- sound ----------
 // Everything is made on the spot with square and triangle waves, the way old arcade boards did it.
@@ -252,21 +294,21 @@ function musicTick() {
 }
 
 // ---------- state ----------
-let state = 'title';           // title | play | over | won
+let state = 'title';           // title | play | board | over
 let player, drones, sentence, deck = [], solved = null, nextAt = 0, freezeUntil = 0;
-let left, done, mistakes, lives, elapsed, score, streak, bestStreak, lifeBonus;
-let msg, misses, overText = '', endAt = 0, now = 0, best = loadBest(), hi = loadHi();
+let level, done, mistakes, lives, elapsed, score, streak, bestStreak;
+let msg, misses, overText = '', endAt = 0, now = 0, hi = loadHi();
 let bits = [], floats = [], party = null, shakeUntil = 0, newAt = -9;
 let power = null, powerNext = POWER_EVERY, invUntil = 0;   // the star on the board, when the next one comes, when the shield ends
 
-function loadBest() { try { return JSON.parse(localStorage.getItem('runOnRunBest')); } catch (e) { return null; } }
-function saveBest(b) { try { localStorage.setItem('runOnRunBest', JSON.stringify(b)); } catch (e) {} }
 function loadHi() { try { return Number(localStorage.getItem('runOnRunHi')) || 0; } catch (e) { return 0; } }
 function saveHi() { try { localStorage.setItem('runOnRunHi', String(hi)); } catch (e) {} }
 
 function draw1() {
   if (!deck.length) {
-    deck = BANK.slice();
+    const top = maxTier();
+    deck = BANK.filter(q => q.tier <= top);
+    if (top > 1) deck = deck.concat(BANK.filter(q => q.tier === top));   // the newest set shows up twice as often
     for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
   }
   return deck.pop();
@@ -274,13 +316,13 @@ function draw1() {
 const mover = (c) => ({ cx: c.x, cy: c.y, dx: 0, dy: 0, p: 0 });
 function places() {
   player = Object.assign(mover(START), { want: null, face: { x: 1, y: 0 } });
-  const n = done >= THIRD_DRONE_AT ? 3 : 2;
+  const n = droneCount();
   drones = DRONE_HOMES.slice(0, n).map((h, i) => Object.assign(mover(h), { id: i, stunUntil: 0 }));
   freezeUntil = now + GET_READY;
 }
 function reset() {
-  left = GOAL; done = 0; mistakes = 0; lives = LIVES; elapsed = 0;
-  score = 0; streak = 0; bestStreak = 0; lifeBonus = 0;
+  level = 1; done = 0; mistakes = 0; lives = LIVES; elapsed = 0;
+  score = 0; streak = 0; bestStreak = 0;
   misses = []; deck = []; solved = null; nextAt = 0;
   bits = []; floats = []; party = null;
   power = null; powerNext = POWER_EVERY; invUntil = 0;
@@ -292,7 +334,11 @@ function reset() {
   state = 'play';
 }
 function say(text, color) { msg = { text, color, until: now + 7 }; }
-const droneSpeed = () => Math.min(DRONE_MAX, DRONE_START + DRONE_FASTER * done);
+// how hard each level is
+const droneSpeed = () => Math.min(DRONE_MAX, DRONE_START + DRONE_FASTER * (level - 1));
+const droneCount = () => level >= 5 ? 4 : level >= 2 ? 3 : 2;
+const stunTime = () => Math.max(1.2, 2.6 - 0.15 * (level - 1));
+const aim = () => Math.min(0.95, 0.75 + 0.03 * (level - 1));     // how often a drone takes the best way toward you
 const pos = (m) => ({ x: m.cx + m.dx * m.p, y: m.cy + m.dy * m.p });   // where a mover is, in squares
 const open = (m, d) => !wall(m.cx + d.x, m.cy + d.y);
 const DIR4 = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
@@ -331,14 +377,8 @@ function effects(dt) {
 // ---------- game logic ----------
 function end(kind, text) {
   state = kind; overText = text; endAt = now;
-  if (kind === 'won') {
-    lifeBonus = lives * PTS_LIFE; score += lifeBonus;
-    const b = { mistakes, time: Math.round(elapsed) };
-    if (!best || b.mistakes < best.mistakes || (b.mistakes === best.mistakes && b.time < best.time)) { best = b; saveBest(b); }
-    burst(W / 2, HUD + BOARD / 2, 140, FLASH, 380);
-  }
   if (score > hi) { hi = score; saveHi(); }
-  sfx(kind === 'won' ? 'win' : 'over', 0.3);
+  sfx('over', 0.3);
 }
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
 
@@ -349,29 +389,28 @@ function pick(pad) {
   const tail = s.b.replace(/\.$/, '');
   const px = sx(pad.x), py = sy(pad.y);
   if (wordOk && commaOk) {
-    done++; left--; streak++;
+    done++; streak++;
     if (streak > bestStreak) bestStreak = streak;
     solved = { text: s.a + (s.full ? ', ' : ' ') + pad.word + ' ' + s.b, a: s.a, join: (s.full ? ', ' : ' ') + pad.word + ' ', b: s.b, at: now };
     nextAt = now + SOLVED_SHOW;
-    for (const d of drones) d.stunUntil = now + STUN;
-    points(PTS_RIGHT + PTS_STEP * Math.min(streak - 1, STEP_CAP), px, py - 18, pad.comma ? GOLD : GREEN);
+    for (const d of drones) d.stunUntil = now + stunTime();
+    points(PTS_RIGHT * level + PTS_STEP * Math.min(streak - 1, STEP_CAP), px, py - 18, pad.comma ? GOLD : GREEN);
     burst(px, py, 22, [pad.comma ? GOLD : GREEN, CYAN, '#ffffff'], 190);
     say(s.full ? 'Yes. Two full sentences, joined by a comma and "' + pad.word + '."'
       : 'Yes. No comma, because "' + tail + '" is not a full sentence.', GREEN);
-    const last = left <= 0;
+    const up = done % PER_LEVEL === 0;
     if (streak % STREAK_AT === 0) {
       points(PTS_STREAK, px, py - 40, GOLD);
-      celebrate(px, py, last, true);
-      if (last) sfx('right');
+      celebrate(px, py, up, true);
+      if (up) sfx('right');
     } else {
       sfx('right');
-      if (!last) celebrate(px, py, false, false);
+      if (!up) celebrate(px, py, false, false);
     }
-    if (last) end('won', 'Every sentence is joined.');
+    if (up) levelUp(px, py);
     return;
   }
-  mistakes++; streak = 0;
-  if (left < MAX_LEFT) left++;
+  mistakes++; streak = 0;                    // a wrong answer only counts as a miss (and ends the streak)
   if (!misses.includes(s.text)) misses.push(s.text);
   pad.flash = now;
   burst(px, py, 12, [RED, PINK], 130);
@@ -395,6 +434,26 @@ function spawnPower() {
   sfx('spawn');
 }
 const shielded = () => now < invUntil;
+
+// Every PER_LEVEL sentences: a new level. Faster drones, sometimes one more drone, harder sentences, and bonus points.
+function levelUp(px, py) {
+  level++;
+  const before = maxTier();
+  points(PTS_LEVEL * (level - 1), px, py - 62, CYAN);
+  let sub = 'FASTER DRONES';
+  while (drones.length < droneCount()) {
+    const i = drones.length, h = DRONE_HOMES[i];
+    drones.push(Object.assign(mover(h), { id: i, stunUntil: now + 3 }));   // a new drone arrives frozen for a moment
+    sub = 'A NEW DRONE JOINS';
+  }
+  deck = [];                                   // reshuffle so newly unlocked sentences come up
+  if (level === 3 || level === 5) sub = 'HARDER SENTENCES';
+  party = { at: now, n: streak, dur: 2, text: 'LEVEL ' + level + '!', sub };
+  burst(W / 2, HUD + BOARD / 2, 120, FLASH, 360);
+  sfx('win', 0.15);
+  say('Level ' + level + '! ' + (sub === 'A NEW DRONE JOINS' ? 'Another drone joins the chase.'
+    : sub === 'HARDER SENTENCES' ? 'Watch out: the sentences get longer and trickier.' : 'The drones are faster now.'), CYAN);
+}
 
 function arrivePlayer() {
   sfx('step');
@@ -444,7 +503,7 @@ function chooseDroneWay(d) {
   const pp = pos(player), ahead = d.id === 1 ? 3 : 0;
   const tx = pp.x + player.face.x * ahead, ty = pp.y + player.face.y * ahead;
   let way = ways[Math.floor(Math.random() * ways.length)];
-  if (Math.random() < 0.8) {
+  if (Math.random() < aim()) {
     let bestD = Infinity;
     for (const w of ways) {
       const dd = Math.hypot(d.cx + w.x - tx, d.cy + w.y - ty);
@@ -483,7 +542,7 @@ function update(dt) {
       shakeUntil = now + 0.4;
       burst(sx(pp.x), sy(pp.y), 40, [RED, PINK, '#ffffff'], 240);
       sfx('caught');
-      if (lives <= 0) return end('over', 'The drones caught you three times.');
+      if (lives <= 0) return end('over', 'The drones caught you. You ran out of lives.');
       say('A drone caught you. Back to the middle.', RED);
       places();
       return;
@@ -564,7 +623,7 @@ $('lbForm').addEventListener('submit', async e => {
     const res = await fetch(SB_TABLE, {
       method: 'POST',
       headers: { apikey: SB_KEY, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
-      body: JSON.stringify({ name, score, joined: Math.min(done, 200), won: state === 'board' && overText === 'Every sentence is joined.' })
+      body: JSON.stringify({ name, score, joined: Math.min(done, 1000), won: false })
     });
     if (!res.ok) throw new Error(res.status);
     saved = true; myRow = { name, score };
@@ -595,7 +654,7 @@ function action() {
   if (state === 'title') {
     if (page < PAGES - 1) { page++; sfx('step'); } else { reset(); sfx('start'); }
   }
-  else if ((state === 'over' || state === 'won') && now - endAt > 0.6) { openBoard(); sfx('step'); }
+  else if (state === 'over' && now - endAt > 0.6) { openBoard(); sfx('step'); }
 }
 addEventListener('keydown', e => {
   const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -653,9 +712,11 @@ const width = (t, size) => { ctx.font = 'bold ' + size + 'px ' + FONT; return ct
 function drawBanner() {
   ctx.fillStyle = '#0e1226'; ctx.fillRect(0, HUD, W, BANNER);
   ctx.fillStyle = '#2a3566'; ctx.fillRect(0, HUD + BANNER - 2, W, 2);
-  const y = HUD + 36, size = 23;
+  const y = HUD + 36;
+  let size = 23;
   if (solved) {
     // the finished sentence, with the joining word (and its comma) lit up in gold
+    while (size > 15 && width(solved.a + solved.join + solved.b, size) > W - 40) size--;
     const wa = width(solved.a, size), wj = width(solved.join, size), wb = width(solved.b, size);
     let x = (W - (wa + wj + wb)) / 2;
     const pulse = 0.25 + 0.2 * Math.sin((now - solved.at) * 12);
@@ -666,6 +727,7 @@ function drawBanner() {
     text(solved.b, x, y, size, GREEN);
   } else if (sentence) {
     const fresh = now - newAt;                         // seconds since this sentence arrived
+    while (size > 15 && width(sentence.a + sentence.b, size) + 126 > W - 40) size--;
     const blank = 86, wa = width(sentence.a, size), wb = width(sentence.b, size);
     let x = (W - (wa + blank + wb + 20)) / 2;
     if (fresh < 2.4) {
@@ -828,7 +890,7 @@ function drawHud() {
   ctx.fillStyle = CYAN; ctx.fillRect(0, HUD - 2, W, 2);
   glow(GOLD, 8); text('RUN-ON RUN', 14, y0, 18, GOLD, 'left', ARC); noGlow();
   text('SCORE ' + pad(score), 138, y0, 17, '#ffffff', 'left', ARC);
-  text('LEFT ' + left, 278, y0, 17, CYAN, 'left', ARC);
+  text('LEVEL ' + level, 274, y0, 17, CYAN, 'left', ARC);
   text('MISS ' + mistakes, 366, y0, 17, mistakes ? RED : CALM, 'left', ARC);
   text('STREAK ' + streak, 454, y0, 17, streak >= 2 ? GOLD : CALM, 'left', ARC);
   text('LIVES', 566, y0, 17, lives < LIVES ? RED : CALM, 'left', ARC);
@@ -876,7 +938,8 @@ function drawOverlay() {
       [
         ['RUN-ON RUN', 46, GOLD, 'bold', 16, BIG],
         ['The drones are after you.', 22, ink, 'bold', 4],
-        ['Join each sentence before they catch you.', 22, ink, 'bold', 0]
+        ['Join as many sentences as you can before they catch you.', 22, ink, 'bold', 4],
+        ['It never ends, and every level gets harder.', 20, CYAN, 'bold', 0]
       ], [
         head('THE RULE'),
         ['A compound sentence is two full sentences joined by a comma and a joining word.', 20, ink, 'bold', 14],
@@ -896,8 +959,9 @@ function drawOverlay() {
       ], [
         head('DRONES AND POINTS'),
         ['Right word: The drones freeze for a moment.', 20, GREEN, 'bold', 6],
-        ['Wrong word: You get one more sentence to join.', 20, PINK, 'bold', 6],
-        ['Three catches end the run.', 20, RED, 'bold', 6],
+        ['Wrong word: It counts as a miss. Try another word.', 20, PINK, 'bold', 6],
+        ['Three drone hits end the run. Nothing else can.', 20, RED, 'bold', 6],
+        ['Every ' + PER_LEVEL + ' sentences: a new level, faster drones, bigger points.', 20, ink, 'bold', 6],
         ['Grab the star: ' + POWER_TIME + ' seconds where drones cannot catch you.', 20, CYAN, 'bold', 14],
         ['Get ' + STREAK_AT + ' right in a row for a big bonus.', 20, GOLD, 'bold', 0]
       ]
@@ -910,15 +974,11 @@ function drawOverlay() {
       [dots, 15, CYAN, 'bold', 2, ARC],
       [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME     ESC: TOP 10', 13, soft, 'bold', 0, ARC]
     ]), 380);
-  } else if (state === 'over' || state === 'won') {
-    const won = state === 'won';
-    const L = [[won ? 'ALL SENTENCES JOINED!' : 'CAUGHT!', 34, won ? GREEN : RED, 'bold', 6, BIG]];
+  } else if (state === 'over') {
+    const L = [['CAUGHT!', 34, RED, 'bold', 6, BIG]];
     L.push([overText, 17, ink, 'bold', 6]);
     L.push(['SCORE ' + score + (score && score >= hi ? '   NEW HIGH SCORE!' : '   HIGH ' + hi), 19, GOLD, 'bold', 6, ARC]);
-    L.push([won
-      ? 'Misses: ' + mistakes + '    Time: ' + Math.round(elapsed) + ' s    Best streak: ' + bestStreak + '    Lives bonus: +' + lifeBonus
-      : 'Sentences joined: ' + done + '    Misses: ' + mistakes + '    Best streak: ' + bestStreak, 16, soft, 'bold', won && best ? 2 : 10]);
-    if (won && best) L.push(['Your cleanest win so far: ' + best.mistakes + (best.mistakes === 1 ? ' miss, ' : ' misses, ') + best.time + ' s', 15, soft, 'normal', 10]);
+    L.push(['Level reached: ' + level + '    Sentences joined: ' + done + '    Misses: ' + mistakes + '    Best streak: ' + bestStreak, 16, soft, 'bold', 10]);
     if (misses.length) {
       L.push(['Look at these again. This is how they should be written:', 15, soft, 'normal', 2]);
       misses.slice(-4).forEach(m => L.push([m, 16, ink, 'bold', 0]));
@@ -956,10 +1016,10 @@ requestAnimationFrame(frame);
 window.__runOnRun = {
   get page() { return page; }, PAGES, get newAt() { return newAt; },
   get state() { return state; }, get player() { return player; }, get drones() { return drones; }, get sentence() { return sentence; },
-  get solved() { return solved; }, get left() { return left; }, get done() { return done; }, get mistakes() { return mistakes; },
+  get solved() { return solved; }, get level() { return level; }, get done() { return done; }, get mistakes() { return mistakes; },
   get lives() { return lives; }, get msg() { return msg && msg.text; }, get misses() { return misses; },
   get score() { return score; }, get hi() { return hi; }, get streak() { return streak; }, get party() { return party; },
-  get muted() { return muted; }, get power() { return power; }, openBoard, get saved() { return saved; }, get invUntil() { return invUntil; }, spawnPower, get lifeBonus() { return lifeBonus; },
+  get muted() { return muted; }, get power() { return power; }, openBoard, get saved() { return saved; }, get invUntil() { return invUntil; }, spawnPower,
   bank: BANK, pads: PADS, wall, MC, MR, START, turn, action, pick, update,
   setSentence(i) { sentence = BANK[i]; solved = null; },            // test helpers
   parkDrones() { for (const d of drones) d.stunUntil = Infinity; },
