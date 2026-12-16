@@ -497,7 +497,7 @@ function update(dt) {
 const SB_URL = 'https://gvkqasyiopilekggudkl.supabase.co', SB_KEY = 'sb_publishable_KsTFYm9wnwCbkJHC_gENHg_y7hV3jeQ';
 const SB_TABLE = SB_URL + '/rest/v1/scores';
 const $ = id => document.getElementById(id);
-let boardFrom = 'title', saved = false, myRow = null;
+let boardFrom = 'title', saved = false, myRow = null, pausedAt = 0;
 try { $('lbName').value = localStorage.getItem('runOnRunName') || ''; } catch (e) {}
 const cleanName = t => t.replace(/[^A-Za-z0-9 ]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12).toUpperCase();
 
@@ -526,13 +526,15 @@ async function loadBoard() {
   }
 }
 function openBoard() {
-  boardFrom = state === 'title' ? 'title' : 'end';
+  boardFrom = state === 'title' ? 'title' : state === 'play' ? 'play' : 'end';
+  pausedAt = now;
   state = 'board';
   const canSave = boardFrom === 'end' && score > 0 && !saved;
   $('lbForm').hidden = !canSave;
-  $('lbSub').textContent = canSave ? 'You scored ' + score + '. Type your name to put it on the board.' : 'The best Run-On Run scores from everyone who plays.';
+  $('lbSub').textContent = canSave ? 'You scored ' + score + '. Type your name to put it on the board.'
+    : boardFrom === 'play' ? 'Game paused. These are the best scores from everyone who plays.' : 'The best Run-On Run scores from everyone who plays.';
   $('lbNote').textContent = 'Loading...';
-  $('lbClose').textContent = boardFrom === 'end' ? 'PLAY AGAIN' : 'BACK';
+  $('lbClose').textContent = boardFrom === 'end' ? 'PLAY AGAIN' : boardFrom === 'play' ? 'RESUME' : 'BACK';
   $('lb').hidden = false;
   if (canSave) $('lbName').focus({ preventScroll: true }); else $('lbClose').focus({ preventScroll: true });
   loadBoard();
@@ -540,7 +542,16 @@ function openBoard() {
 function closeBoard() {
   $('lb').hidden = true;
   if (document.activeElement) document.activeElement.blur();
-  if (boardFrom === 'end') { reset(); sfx('start'); } else state = 'title';
+  if (boardFrom === 'end') { reset(); sfx('start'); }
+  else if (boardFrom === 'play') {
+    // pick up where you left off: timers that were running (shield, frozen drones, the solved sentence) wait for you
+    const gap = now - pausedAt;
+    invUntil += gap; nextAt += gap;
+    for (const d of drones) d.stunUntil += gap;
+    freezeUntil = Math.max(freezeUntil + gap, now + GET_READY);
+    state = 'play';
+  }
+  else state = 'title';
 }
 $('lbForm').addEventListener('submit', async e => {
   e.preventDefault();
@@ -596,7 +607,12 @@ addEventListener('keydown', e => {
     if (k === ' ' || k === 'Enter' || k === 'Escape') { e.preventDefault(); if (!e.repeat) closeBoard(); }
     return;
   }
-  if (state === 'title' && k === 'l') { openBoard(); return; }
+  // Escape (or L on the title screen) opens the leaderboard. During a run it pauses the game.
+  if (k === 'Escape' || (state === 'title' && k === 'l')) {
+    e.preventDefault();
+    if (state === 'title' || state === 'play' || now - endAt > 0.6) openBoard();
+    return;
+  }
   if (state === 'title' && (k === 'ArrowLeft' || k === 'a')) { e.preventDefault(); pageBack(); }
   else if (state === 'title' && (k === 'ArrowRight' || k === 'd')) { e.preventDefault(); if (page < PAGES - 1) action(); }
   else if (DIRS[k]) { e.preventDefault(); turn(DIRS[k][0], DIRS[k][1]); }
@@ -876,7 +892,7 @@ function drawOverlay() {
         ['Read the sentence at the top. Run to the joining word that fits.', 20, ink, 'bold', 14],
         ['Left side: the word alone.', 20, CYAN, 'bold', 4],
         ['Right side: a comma and the word.', 20, GOLD, 'bold', 14],
-        ['Steer with the arrow keys or WASD. Sound on or off: M.', 18, soft, 'normal', 0]
+        ['Steer with the arrow keys or WASD. Sound on or off: M. Top 10 and pause: Esc.', 18, soft, 'normal', 0]
       ], [
         head('DRONES AND POINTS'),
         ['Right word: The drones freeze for a moment.', 20, GREEN, 'bold', 6],
@@ -892,7 +908,7 @@ function drawOverlay() {
       ['', 6, ink, 'bold', 14],
       [last ? 'PRESS SPACE TO BEGIN' : 'PRESS SPACE FOR MORE', 20, blink, 'bold', 6, ARC],
       [dots, 15, CYAN, 'bold', 2, ARC],
-      [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME     L: TOP 10', 13, soft, 'bold', 0, ARC]
+      [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME     ESC: TOP 10', 13, soft, 'bold', 0, ARC]
     ]), 380);
   } else if (state === 'over' || state === 'won') {
     const won = state === 'won';
