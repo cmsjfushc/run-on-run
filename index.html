@@ -64,6 +64,7 @@ const POWER_EVERY = 10, POWER_TIME = 5, POWER_COOLDOWN = 15;
 const SOLVED_SHOW = 1.3, GET_READY = 1.2;
 // score: 100 a right answer for each level, a little more for each right answer in a row,
 // a big bonus every fourth in a row, and a bonus for reaching each new level
+const PTS_WRONG = 50;                          // a wrong answer costs 50 points for each level (never below 0)
 const PTS_RIGHT = 100, PTS_STEP = 25, STEP_CAP = 8, STREAK_AT = 4, PTS_STREAK = 500, PTS_LEVEL = 250;
 const FONT = '"Trebuchet MS", "Segoe UI", Arial, sans-serif';
 const ARC = '"Courier New", Consolas, monospace';                  // scoreboard lettering
@@ -426,7 +427,9 @@ function pick(pad) {
     if (up) levelUp(px, py);
     return;
   }
-  mistakes++; streak = 0;                    // a wrong answer only counts as a miss (and ends the streak)
+  mistakes++; streak = 0;                    // a wrong answer counts as a miss, ends the streak and costs some points
+  const lose = Math.min(score, PTS_WRONG * level);
+  if (lose > 0) { score -= lose; float('-' + lose, px, py - 18, RED); }
   if (!misses.includes(s.text)) misses.push(s.text);
   pad.flash = now;
   burst(px, py, 12, [RED, PINK], 130);
@@ -992,7 +995,7 @@ function drawOverlay() {
       ], [
         head('DRONES AND POINTS'),
         ['Right word: The drones freeze for a moment.', 20, GREEN, 'bold', 6],
-        ['Wrong word: It counts as a miss. Try another word.', 20, PINK, 'bold', 6],
+        ['Wrong word: You lose some points. Try another word.', 20, PINK, 'bold', 6],
         ['Three drone hits end the run. Nothing else can.', 20, RED, 'bold', 6],
         ['Every ' + PER_LEVEL + ' sentences: a new level, faster drones, bigger points.', 20, ink, 'bold', 6],
         ['Grab the star: ' + POWER_TIME + ' seconds where drones cannot catch you.', 20, CYAN, 'bold', 14],
