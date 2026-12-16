@@ -1,0 +1,834 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run-On Run</title>
+<meta name="claude:search" content="Run-On Run is an arcade maze-chase grammar game. Players read a sentence with a missing joining word, then steer through a neon maze to the right conjunction (and, but, so, or), with or without a comma, while dodging pink drones. Retro arcade look with glowing blue walls, chiptune music, streak bonuses, a star power-up that shields you for a few seconds, and a high score. A compound-sentence and comma-splice practice game for students.">
+<style>
+  html, body { margin: 0; background: #070914; overflow: hidden; overscroll-behavior: none; touch-action: none; }
+  body { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; touch-action: none; border-radius: 10px; box-shadow: 0 0 0 2px #2a3566, 0 0 34px rgba(77,225,255,.28); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// Run-On Run: a maze chase. Read the sentence, run to the joining word that fits (with or without a comma),
+// and stay away from the drones.
+// ---------- setup ----------
+const W = 884, HUD = 44, BOARD = 520, MSGH = 48, H = HUD + BOARD + MSGH;
+const BANNER = 96;                         // the strip above the maze that shows the sentence
+const MC = 23, MR = 11, S = 38;            // maze columns, rows, square size
+const MX = (W - MC * S) / 2, MY = HUD + BANNER + 3;
+const GOAL = 12, MAX_LEFT = 15, LIVES = 3;
+const PLAYER_SPEED = 6;                    // squares a second
+const DRONE_START = 3.7, DRONE_FASTER = 0.13, DRONE_MAX = 5.3;
+// the first star appears after 10 s of play and shields you for 5 s; once the shield wears off,
+// the next star comes after a 15 s cooldown. A star nobody has taken stays on the board.
+const POWER_EVERY = 10, POWER_TIME = 5, POWER_COOLDOWN = 15;
+const STUN = 2.6, SOLVED_SHOW = 1.3, GET_READY = 1.2, THIRD_DRONE_AT = 4;
+// score: a right answer, a little more for each right answer in a row, a big bonus every fourth in a row,
+// and a bonus for each life left at the end of a winning run
+const PTS_RIGHT = 100, PTS_STEP = 25, STEP_CAP = 8, STREAK_AT = 4, PTS_STREAK = 500, PTS_LIFE = 200;
+const FONT = '"Trebuchet MS", "Segoe UI", Arial, sans-serif';
+const ARC = '"Courier New", Consolas, monospace';                  // scoreboard lettering
+const BIG = '"Arial Black", Impact, "Trebuchet MS", Arial, sans-serif';
+const GREEN = '#63f08a', RED = '#ff6f6f', GOLD = '#ffd24a', CALM = '#9fb0d8', CYAN = '#4de1ff', PINK = '#ff5fa2';
+const FLASH = [GOLD, PINK, CYAN, GREEN];
+const WALL = '#5b7cff';
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let dpr = 1;
+function fit() {
+  dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const s = Math.min((innerWidth - 16) / W, (innerHeight - 16) / H);
+  cv.style.width = Math.floor(W * s) + 'px'; cv.style.height = Math.floor(H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+// keep the page still: no scrolling, rubber-banding, or pinch zoom from the trackpad while playing
+addEventListener('wheel', e => e.preventDefault(), { passive: false });
+addEventListener('scroll', () => scrollTo(0, 0));
+
+// ---------- the maze ----------
+// Odd rows and odd columns are corridors; posts stand where an even row meets an even column.
+// BLOCK closes some of the short links between corridors so the maze has long runs and corners.
+const BLOCK = { 2: [3, 7, 11, 15, 19], 4: [5, 9, 13, 17], 6: [3, 7, 15, 19], 8: [5, 9, 13, 17] };
+function wall(x, y) {
+  if (x <= 0 || y <= 0 || x >= MC - 1 || y >= MR - 1) return true;
+  if (y % 2 === 0) return x % 2 === 0 || BLOCK[y].includes(x);
+  return false;
+}
+// The joining words. Left half of the maze: the word alone. Right half: a comma, then the word.
+const PADS = [
+  { x: 1, y: 1, word: 'and', comma: false }, { x: 7, y: 3, word: 'so', comma: false },
+  { x: 7, y: 7, word: 'or', comma: false }, { x: 1, y: 9, word: 'but', comma: false },
+  { x: 21, y: 1, word: 'and', comma: true }, { x: 15, y: 3, word: 'so', comma: true },
+  { x: 15, y: 7, word: 'or', comma: true }, { x: 21, y: 9, word: 'but', comma: true }
+];
+const START = { x: 11, y: 5 };
+const DRONE_HOMES = [{ x: 1, y: 5 }, { x: 21, y: 5 }, { x: 11, y: 1 }];
+
+// ---------- sentences ----------
+// a + joining word + b.  full: is b a full sentence (so a comma is needed)?  ok: the joining words that fit.
+const JOB = { and: 'adds another idea', but: 'shows a contrast', so: 'shows a result', or: 'gives a choice' };
+const BANK = [
+  // two full sentences: comma + joining word
+  ['I was tired', 'I went to bed early.', true, 'so and'],
+  ['The bell rang', 'we ran to class.', true, 'and so'],
+  ['I studied all night', 'I still failed the quiz.', true, 'but'],
+  ['Dev was hungry', 'he ate two tacos.', true, 'so and'],
+  ['We can walk to the park', 'we can ride the bus.', true, 'or'],
+  ['Mika loves soccer', 'her brother hates it.', true, 'but'],
+  ['It started to snow', 'school closed early.', true, 'so and'],
+  ['You can do it now', 'you can wait until lunch.', true, 'or'],
+  ['I wanted pizza', 'the line was too long.', true, 'but'],
+  ['The door was locked', 'we climbed in the window.', true, 'so'],
+  ['Hand in the note today', 'you will lose the points.', true, 'or'],
+  ['The chef was gone', 'I left a note.', true, 'so'],
+  ['She raised her hand', 'the teacher called on her.', true, 'and so'],
+  ['The test was hard', 'everyone passed.', true, 'but'],
+  ['We must hurry', 'we will miss the bus.', true, 'or'],
+  ['My pencil broke', 'I borrowed a pen.', true, 'so'],
+  // the second part is not a full sentence: joining word, no comma
+  ['Dev grabbed his bag', 'ran to the bus.', false, 'and'],
+  ['She wanted to play', 'had too much homework.', false, 'but'],
+  ['We can eat here', 'take it home.', false, 'or'],
+  ['Mika opened the door', 'looked inside.', false, 'and'],
+  ['He tried hard', 'missed the shot.', false, 'but'],
+  ['You can text me', 'call my mom.', false, 'or'],
+  ['The dog barked', 'chased the ball.', false, 'and'],
+  ['I read the note', 'put it in my pocket.', false, 'and'],
+  ['They searched the gym', 'found nothing.', false, 'but'],
+  ['Students may read', 'write quietly.', false, 'or'],
+  ['The chef smiled', 'said nothing.', false, 'but and']
+].map(([a, b, full, ok]) => {
+  ok = ok.split(' ');
+  return { a, b, full, ok, text: a + (full ? ', ' : ' ') + ok[0] + ' ' + b };
+});
+
+// ---------- sound ----------
+// Everything is made on the spot with square and triangle waves, the way old arcade boards did it.
+let ac = null, master = null, musicOut = null, noiseBuf = null;
+let muted = false;
+try { muted = localStorage.getItem('runOnRunMute') === '1'; } catch (e) {}
+const music = { step: 0, next: 0 };
+
+function audioOn() {
+  if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  try {
+    ac = new AC();
+    master = ac.createGain(); master.gain.value = muted ? 0 : 0.9; master.connect(ac.destination);
+    musicOut = ac.createGain(); musicOut.gain.value = 0.55; musicOut.connect(master);
+    noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  } catch (e) { ac = null; }
+}
+function toggleMute() {
+  muted = !muted;
+  try { localStorage.setItem('runOnRunMute', muted ? '1' : '0'); } catch (e) {}
+  if (master) master.gain.value = muted ? 0 : 0.9;
+  say(muted ? 'Sound off. Press M to turn it back on.' : 'Sound on.', CALM);
+}
+function tone(f, t, dur, type, vol, f2, out) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(out || master); o.start(t); o.stop(t + dur + 0.02);
+}
+function hiss(t, dur, vol, out) {
+  if (!ac) return;
+  const s = ac.createBufferSource(), g = ac.createGain();
+  s.buffer = noiseBuf;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(g); g.connect(out || master); s.start(t); s.stop(t + dur + 0.02);
+}
+const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+function run(notes, t, each, type, vol) { notes.forEach((m, i) => { if (m) tone(hz(m), t + i * each, each * 1.6, type, vol); }); }
+
+const FOOT = [64, 67, 69, 67];      // the soft footstep pattern, one note for each square walked
+let footN = 0;
+function sfx(name, delay) {
+  if (!ac) return;
+  const t = ac.currentTime + (delay || 0);
+  if (name === 'step') tone(hz(FOOT[footN++ % 4]), t, 0.05, 'triangle', 0.05);
+  else if (name === 'next') { tone(hz(76), t, 0.07, 'square', 0.07); tone(hz(79), t + 0.07, 0.07, 'square', 0.07); tone(hz(88), t + 0.14, 0.16, 'square', 0.07); }
+  else if (name === 'right') {
+    tone(hz(71), t, 0.07, 'square', 0.09); tone(hz(78), t + 0.07, 0.07, 'square', 0.09); tone(hz(83), t + 0.14, 0.18, 'square', 0.09);
+    tone(900, t + 0.1, 0.3, 'triangle', 0.06, 220);          // the drones power down
+  }
+  else if (name === 'wrong') { tone(150, t, 0.3, 'sawtooth', 0.12, 85); tone(104, t, 0.3, 'square', 0.06, 62); }
+  else if (name === 'caught') {
+    hiss(t, 0.4, 0.2); tone(520, t, 0.5, 'square', 0.1, 55);
+    tone(hz(59), t + 0.12, 0.12, 'sawtooth', 0.08); tone(hz(53), t + 0.26, 0.2, 'sawtooth', 0.08);
+  }
+  else if (name === 'power') { run([72, 76, 79, 84, 88, 91], t, 0.05, 'square', 0.09); tone(300, t, 0.4, 'triangle', 0.08, 1200); }
+  else if (name === 'spawn') { tone(hz(91), t, 0.06, 'square', 0.05); tone(hz(96), t + 0.08, 0.1, 'square', 0.05); }
+  else if (name === 'start') run([64, 71, 69, 76, 0, 83], t, 0.07, 'square', 0.08);
+  else if (name === 'over') run([71, 67, 64, 60, 59, 52], t, 0.2, 'square', 0.1);
+  else if (name === 'win') {
+    run([64, 68, 71, 76, 73, 76, 80, 83, 88], t, 0.11, 'square', 0.1);
+    run([40, 40, 47, 47, 52, 52, 56, 59, 64], t, 0.11, 'triangle', 0.16);
+  }
+  else if (name === 'streak') {
+    run([76, 80, 83, 88, 92, 95], t, 0.055, 'square', 0.11);
+    [88, 92, 95].forEach(m => tone(hz(m), t + 0.36, 0.7, 'square', 0.06));
+    tone(hz(52), t + 0.36, 0.7, 'triangle', 0.2);
+    for (let i = 0; i < 10; i++) tone(hz(100 + [0, 4, 7, 4][i % 4]), t + 0.45 + i * 0.07, 0.08, 'square', 0.04);
+  }
+}
+
+// Background tune: a galloping loop in E minor (E minor, G, A minor, B), six short steps to each chord.
+// The first time round is bass and chord stabs. The second time adds the melody.
+const ROOT = [40, 43, 45, 47];
+const GALLOP = [0, -1, 7, 0, -1, 12];
+const STAB = [[64, 67, 71], [62, 67, 71], [64, 69, 72], [63, 66, 71]];
+const TUNE = [76, 0, 79, 83, 0, 81, 79, 0, 74, 71, 0, 74, 72, 0, 76, 81, 0, 79, 78, 0, 75, 71, 75, 78];
+function musicStep(i, t, L, dg) {
+  const chord = Math.floor(i / 6) % 4, k = i % 6, second = i >= 24;
+  if (GALLOP[k] >= 0) tone(hz(ROOT[chord] + GALLOP[k]), t, L * 0.9, 'triangle', 0.2, 0, musicOut);
+  if (k === 1 || k === 4) STAB[chord].forEach(m => tone(hz(m), t, L * 0.5, 'square', 0.018, 0, musicOut));
+  if (second && TUNE[i - 24]) tone(hz(TUNE[i - 24]), t, L * 1.6, 'square', 0.055, 0, musicOut);
+  if (k % 3 === 0) tone(120, t, 0.1, 'sine', 0.28, 45, musicOut);
+  if (k === 2 || k === 5) hiss(t, 0.03, 0.035, musicOut);
+  // a rising siren joins in when a drone is close
+  if (dg > 0.4 && k % 3 === 0) tone(380 + 200 * dg, t, L * 2.8, 'sawtooth', 0.02 + 0.03 * dg, 700 + 400 * dg, musicOut);
+}
+// how close the nearest awake drone is: 0 = far away, 1 = right behind you
+function danger() {
+  if (!player || !drones) return 0;
+  const pp = pos(player); let m = 99;
+  for (const d of drones) {
+    if (now < d.stunUntil) continue;
+    const q = pos(d); m = Math.min(m, Math.hypot(q.x - pp.x, q.y - pp.y));
+  }
+  return Math.max(0, Math.min(1, (8 - m) / 6));
+}
+function musicTick() {
+  if (!ac || state !== 'play') return;
+  const t = ac.currentTime;
+  if (music.next < t) music.next = t + 0.05;
+  const dg = danger();
+  const L = Math.max(0.095, 0.165 - 0.0015 * done - 0.05 * dg);     // the tune speeds up as the drones close in
+  while (music.next < t + 0.2) { musicStep(music.step, music.next, L, dg); music.step = (music.step + 1) % 48; music.next += L; }
+}
+
+// ---------- state ----------
+let state = 'title';           // title | play | over | won
+let player, drones, sentence, deck = [], solved = null, nextAt = 0, freezeUntil = 0;
+let left, done, mistakes, lives, elapsed, score, streak, bestStreak, lifeBonus;
+let msg, misses, overText = '', endAt = 0, now = 0, best = loadBest(), hi = loadHi();
+let bits = [], floats = [], party = null, shakeUntil = 0, newAt = -9;
+let power = null, powerNext = POWER_EVERY, invUntil = 0;   // the star on the board, when the next one comes, when the shield ends
+
+function loadBest() { try { return JSON.parse(localStorage.getItem('runOnRunBest')); } catch (e) { return null; } }
+function saveBest(b) { try { localStorage.setItem('runOnRunBest', JSON.stringify(b)); } catch (e) {} }
+function loadHi() { try { return Number(localStorage.getItem('runOnRunHi')) || 0; } catch (e) { return 0; } }
+function saveHi() { try { localStorage.setItem('runOnRunHi', String(hi)); } catch (e) {} }
+
+function draw1() {
+  if (!deck.length) {
+    deck = BANK.slice();
+    for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+  }
+  return deck.pop();
+}
+const mover = (c) => ({ cx: c.x, cy: c.y, dx: 0, dy: 0, p: 0 });
+function places() {
+  player = Object.assign(mover(START), { want: null, face: { x: 1, y: 0 } });
+  const n = done >= THIRD_DRONE_AT ? 3 : 2;
+  drones = DRONE_HOMES.slice(0, n).map((h, i) => Object.assign(mover(h), { id: i, stunUntil: 0 }));
+  freezeUntil = now + GET_READY;
+}
+function reset() {
+  left = GOAL; done = 0; mistakes = 0; lives = LIVES; elapsed = 0;
+  score = 0; streak = 0; bestStreak = 0; lifeBonus = 0;
+  misses = []; deck = []; solved = null; nextAt = 0;
+  bits = []; floats = []; party = null;
+  power = null; powerNext = POWER_EVERY; invUntil = 0;
+  music.step = 0; music.next = 0;
+  sentence = draw1();
+  places();
+  msg = { text: 'Read the sentence. Then run to the joining word that fits.', color: CALM, until: Infinity };
+  state = 'play';
+}
+function say(text, color) { msg = { text, color, until: now + 7 }; }
+const droneSpeed = () => Math.min(DRONE_MAX, DRONE_START + DRONE_FASTER * done);
+const pos = (m) => ({ x: m.cx + m.dx * m.p, y: m.cy + m.dy * m.p });   // where a mover is, in squares
+const open = (m, d) => !wall(m.cx + d.x, m.cy + d.y);
+const DIR4 = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
+const sx = (x) => MX + x * S + S / 2, sy = (y) => MY + y * S + S / 2;   // middle of a maze square, on the screen
+
+// ---------- effects ----------
+function burst(x, y, n, colors, speed) {
+  for (let i = 0; i < n && bits.length < 420; i++) {
+    const a = Math.random() * 6.283, v = speed * (0.25 + Math.random());
+    bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0, max: 0.5 + Math.random() * 0.9, c: colors[i % colors.length], s: 2 + Math.floor(Math.random() * 3) });
+  }
+}
+function float(textStr, x, y, color) { floats.push({ t: textStr, x, y, c: color, at: now }); }
+function points(n, x, y, color) { score += n; float('+' + n, x, y, color); }
+
+// Every right answer gets a banner. Every fourth in a row gets the long one, with the bonus and the fanfare.
+function celebrate(x, y, quiet, big) {
+  party = big ? { at: now, n: streak, dur: 2, text: streak + ' IN A ROW!', sub: '+' + PTS_STREAK + ' BONUS' }
+    : { at: now, n: streak, dur: 1.2, text: 'JOINED!', sub: '' };
+  burst(x, y, big ? 110 : 60, FLASH, 330);
+  if (big && !quiet) sfx('streak');
+}
+
+function effects(dt) {
+  if (party && now - party.at < party.dur * 0.6) {
+    for (let i = 0; i < 3 && bits.length < 420; i++) {
+      bits.push({ x: Math.random() * W, y: HUD - 4, vx: (Math.random() - 0.5) * 80, vy: 60 + Math.random() * 160, life: 0, max: 1.6, c: FLASH[Math.floor(Math.random() * 4)], s: 3 + Math.floor(Math.random() * 3) });
+    }
+  }
+  for (const b of bits) { b.life += dt; b.vy += 300 * dt; b.x += b.vx * dt; b.y += b.vy * dt; }
+  bits = bits.filter(b => b.life < b.max && b.y < HUD + BOARD + 10);
+  floats = floats.filter(f => now - f.at < 0.9);
+  if (party && now - party.at > party.dur) party = null;
+}
+
+// ---------- game logic ----------
+function end(kind, text) {
+  state = kind; overText = text; endAt = now;
+  if (kind === 'won') {
+    lifeBonus = lives * PTS_LIFE; score += lifeBonus;
+    const b = { mistakes, time: Math.round(elapsed) };
+    if (!best || b.mistakes < best.mistakes || (b.mistakes === best.mistakes && b.time < best.time)) { best = b; saveBest(b); }
+    burst(W / 2, HUD + BOARD / 2, 140, FLASH, 380);
+  }
+  if (score > hi) { hi = score; saveHi(); }
+  sfx(kind === 'won' ? 'win' : 'over', 0.3);
+}
+const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+
+// The player stepped on a joining word.
+function pick(pad) {
+  if (!sentence || solved) return;
+  const s = sentence, wordOk = s.ok.includes(pad.word), commaOk = pad.comma === s.full;
+  const tail = s.b.replace(/\.$/, '');
+  const px = sx(pad.x), py = sy(pad.y);
+  if (wordOk && commaOk) {
+    done++; left--; streak++;
+    if (streak > bestStreak) bestStreak = streak;
+    solved = { text: s.a + (s.full ? ', ' : ' ') + pad.word + ' ' + s.b, a: s.a, join: (s.full ? ', ' : ' ') + pad.word + ' ', b: s.b, at: now };
+    nextAt = now + SOLVED_SHOW;
+    for (const d of drones) d.stunUntil = now + STUN;
+    points(PTS_RIGHT + PTS_STEP * Math.min(streak - 1, STEP_CAP), px, py - 18, pad.comma ? GOLD : GREEN);
+    burst(px, py, 22, [pad.comma ? GOLD : GREEN, CYAN, '#ffffff'], 190);
+    say(s.full ? 'Yes. Two full sentences, joined by a comma and "' + pad.word + '."'
+      : 'Yes. No comma, because "' + tail + '" is not a full sentence.', GREEN);
+    const last = left <= 0;
+    if (streak % STREAK_AT === 0) {
+      points(PTS_STREAK, px, py - 40, GOLD);
+      celebrate(px, py, last, true);
+      if (last) sfx('right');
+    } else {
+      sfx('right');
+      if (!last) celebrate(px, py, false, false);
+    }
+    if (last) end('won', 'Every sentence is joined.');
+    return;
+  }
+  mistakes++; streak = 0;
+  if (left < MAX_LEFT) left++;
+  if (!misses.includes(s.text)) misses.push(s.text);
+  pad.flash = now;
+  burst(px, py, 12, [RED, PINK], 130);
+  sfx('wrong');
+  if (!wordOk) say('"' + cap(pad.word) + '" ' + JOB[pad.word] + '. This sentence needs a word that ' + JOB[s.ok[0]] + '.', RED);
+  else if (s.full) say('Right word, but it needs a comma. "' + s.a + '." and "' + cap(s.b) + '" are both full sentences.', RED);
+  else say('Right word, but no comma. "' + cap(tail) + '" has no subject, so it is not a full sentence.', RED);
+}
+
+// Put a star on a free corridor square, away from the player and off the joining words.
+function spawnPower() {
+  const pp = pos(player), spots = [];
+  for (let y = 1; y < MR - 1; y++) for (let x = 1; x < MC - 1; x++) {
+    if (wall(x, y) || PADS.some(q => q.x === x && q.y === y) || (x === START.x && y === START.y)) continue;
+    if (Math.hypot(x - pp.x, y - pp.y) < 4) continue;
+    spots.push({ x, y });
+  }
+  if (!spots.length) return;
+  power = Object.assign(spots[Math.floor(Math.random() * spots.length)], { at: now });
+  burst(sx(power.x), sy(power.y), 18, [CYAN, '#ffffff', GOLD], 140);
+  sfx('spawn');
+}
+const shielded = () => now < invUntil;
+
+function arrivePlayer() {
+  sfx('step');
+  if (power && power.x === player.cx && power.y === player.cy) {
+    invUntil = now + POWER_TIME;
+    powerNext = elapsed + POWER_TIME + POWER_COOLDOWN;
+    burst(sx(power.x), sy(power.y), 40, [CYAN, '#ffffff', GOLD, GREEN], 260);
+    float('SHIELD!', sx(power.x), sy(power.y) - 20, CYAN);
+    power = null;
+    sfx('power');
+    say('Shield on! The drones cannot catch you for ' + POWER_TIME + ' seconds.', CYAN);
+  }
+  const pad = PADS.find(q => q.x === player.cx && q.y === player.cy);
+  if (pad) pick(pad);
+}
+
+function movePlayer(dt) {
+  const m = player;
+  let budget = PLAYER_SPEED * dt;
+  for (let guard = 0; guard < 8 && budget > 0 && state === 'play'; guard++) {
+    if (!m.dx && !m.dy) {               // standing on a square: set off if the wanted way is open
+      if (m.want && open(m, m.want)) { m.dx = m.want.x; m.dy = m.want.y; m.face = m.want; } else return;
+    }
+    // turning straight back is allowed in the middle of a square
+    if (m.want && m.want.x === -m.dx && m.want.y === -m.dy && (m.dx || m.dy)) {
+      m.cx += m.dx; m.cy += m.dy; m.dx = -m.dx; m.dy = -m.dy; m.p = 1 - m.p; m.face = m.want;
+    }
+    const stepLen = Math.min(budget, 1 - m.p);
+    m.p += stepLen; budget -= stepLen;
+    if (m.p >= 1 - 1e-9) {
+      m.cx += m.dx; m.cy += m.dy; m.p = 0;
+      const keep = { x: m.dx, y: m.dy };
+      m.dx = 0; m.dy = 0;
+      arrivePlayer();
+      if (m.want && open(m, m.want)) { m.dx = m.want.x; m.dy = m.want.y; }
+      else if (open(m, keep)) { m.dx = keep.x; m.dy = keep.y; }
+      if (m.dx || m.dy) m.face = { x: m.dx, y: m.dy };
+    }
+  }
+}
+
+function chooseDroneWay(d) {
+  const back = { x: -d.dx, y: -d.dy };
+  let ways = DIR4.filter(w => open(d, w) && !(w.x === back.x && w.y === back.y && (d.dx || d.dy)));
+  if (!ways.length) ways = DIR4.filter(w => open(d, w));
+  // drone 1 heads for where the player is going, the others for where the player is
+  const pp = pos(player), ahead = d.id === 1 ? 3 : 0;
+  const tx = pp.x + player.face.x * ahead, ty = pp.y + player.face.y * ahead;
+  let way = ways[Math.floor(Math.random() * ways.length)];
+  if (Math.random() < 0.8) {
+    let bestD = Infinity;
+    for (const w of ways) {
+      const dd = Math.hypot(d.cx + w.x - tx, d.cy + w.y - ty);
+      if (dd < bestD) { bestD = dd; way = w; }
+    }
+  }
+  d.dx = way.x; d.dy = way.y;
+}
+
+function moveDrones(dt) {
+  for (const d of drones) {
+    if (now < d.stunUntil) continue;
+    let budget = droneSpeed() * dt;
+    for (let guard = 0; guard < 8 && budget > 0; guard++) {
+      if (!d.dx && !d.dy) chooseDroneWay(d);
+      const stepLen = Math.min(budget, 1 - d.p);
+      d.p += stepLen; budget -= stepLen;
+      if (d.p >= 1 - 1e-9) { d.cx += d.dx; d.cy += d.dy; d.p = 0; chooseDroneWay(d); }
+    }
+  }
+}
+
+function update(dt) {
+  if (solved && now >= nextAt) { solved = null; sentence = draw1(); newAt = now; sfx('next'); }
+  if (now < freezeUntil) return;
+  elapsed += dt;
+  if (!power && !shielded() && elapsed >= powerNext) spawnPower();
+  movePlayer(dt);
+  if (state !== 'play') return;
+  moveDrones(dt);
+  const pp = pos(player);
+  for (const d of drones) {
+    const dp = pos(d);
+    if (!shielded() && now >= d.stunUntil && Math.hypot(dp.x - pp.x, dp.y - pp.y) < 0.62) {
+      lives--;
+      shakeUntil = now + 0.4;
+      burst(sx(pp.x), sy(pp.y), 40, [RED, PINK, '#ffffff'], 240);
+      sfx('caught');
+      if (lives <= 0) return end('over', 'The drones caught you three times.');
+      say('A drone caught you. Back to the middle.', RED);
+      places();
+      return;
+    }
+  }
+}
+
+// ---------- input ----------
+const DIRS = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] };
+function turn(dx, dy) {
+  if (state === 'play') player.want = { x: dx, y: dy };
+}
+// The title screen is a short set of pages. Space or a tap goes on, the left arrow goes back, Enter skips to the game.
+const PAGES = 5;
+let page = 0;
+function pageBack() { if (page > 0) { page--; sfx('step'); } }
+function skipIntro() { audioOn(); if (state === 'title') { reset(); sfx('start'); } else action(); }
+function action() {
+  audioOn();
+  if (state === 'title') {
+    if (page < PAGES - 1) { page++; sfx('step'); } else { reset(); sfx('start'); }
+  }
+  else if ((state === 'over' || state === 'won') && now - endAt > 0.6) { reset(); sfx('start'); }
+}
+addEventListener('keydown', e => {
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  audioOn();
+  if (state === 'title' && (k === 'ArrowLeft' || k === 'a')) { e.preventDefault(); pageBack(); }
+  else if (state === 'title' && (k === 'ArrowRight' || k === 'd')) { e.preventDefault(); if (page < PAGES - 1) action(); }
+  else if (DIRS[k]) { e.preventDefault(); turn(DIRS[k][0], DIRS[k][1]); }
+  else if (k === ' ') { e.preventDefault(); if (!e.repeat) action(); }
+  else if (k === 'Enter') { e.preventDefault(); if (!e.repeat) skipIntro(); }
+  else if (k === 'm') { if (!e.repeat) toggleMute(); }
+});
+let touch = null;
+cv.addEventListener('pointerdown', e => { audioOn(); touch = { x: e.clientX, y: e.clientY }; });
+cv.addEventListener('pointerup', e => {
+  if (!touch) return;
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y; touch = null;
+  if (Math.abs(dx) < 18 && Math.abs(dy) < 18) action();
+  else if (Math.abs(dx) > Math.abs(dy)) turn(Math.sign(dx), 0); else turn(0, Math.sign(dy));
+});
+
+// ---------- drawing ----------
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); }
+function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+function noGlow() { ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; }
+function text(t, x, y, size, color, align, font, weight) {
+  ctx.font = (weight || 'bold') + ' ' + size + 'px ' + (font || FONT);
+  ctx.fillStyle = color; ctx.textAlign = align || 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText(t, x, y);
+}
+function wrap(t, maxW, size, weight) {
+  ctx.font = (weight || 'bold') + ' ' + size + 'px ' + FONT;
+  const out = []; let line = '';
+  for (const w of t.split(' ')) {
+    const tryL = line ? line + ' ' + w : w;
+    if (ctx.measureText(tryL).width > maxW && line) { out.push(line); line = w; } else line = tryL;
+  }
+  if (line) out.push(line);
+  return out;
+}
+const width = (t, size) => { ctx.font = 'bold ' + size + 'px ' + FONT; return ctx.measureText(t).width; };
+
+function drawBanner() {
+  ctx.fillStyle = '#0e1226'; ctx.fillRect(0, HUD, W, BANNER);
+  ctx.fillStyle = '#2a3566'; ctx.fillRect(0, HUD + BANNER - 2, W, 2);
+  const y = HUD + 36, size = 23;
+  if (solved) {
+    // the finished sentence, with the joining word (and its comma) lit up in gold
+    const wa = width(solved.a, size), wj = width(solved.join, size), wb = width(solved.b, size);
+    let x = (W - (wa + wj + wb)) / 2;
+    const pulse = 0.25 + 0.2 * Math.sin((now - solved.at) * 12);
+    ctx.fillStyle = 'rgba(99,240,138,.10)'; ctx.fillRect(0, HUD, W, BANNER - 2);
+    ctx.fillStyle = 'rgba(255,210,74,' + pulse.toFixed(3) + ')'; rr(x + wa - 2, y - 18, wj + 4, 36, 7);
+    text(solved.a, x, y, size, GREEN); x += wa;
+    glow(GOLD, 8); text(solved.join, x, y, size, GOLD); noGlow(); x += wj;
+    text(solved.b, x, y, size, GREEN);
+  } else if (sentence) {
+    const fresh = now - newAt;                         // seconds since this sentence arrived
+    const blank = 86, wa = width(sentence.a, size), wb = width(sentence.b, size);
+    let x = (W - (wa + blank + wb + 20)) / 2;
+    if (fresh < 2.4) {
+      if (fresh < 0.5) { ctx.fillStyle = 'rgba(77,225,255,' + (0.45 * (1 - fresh / 0.5)).toFixed(3) + ')'; ctx.fillRect(0, HUD, W, BANNER - 2); }
+      if (Math.floor(fresh * 5) % 2 === 0) { glow(CYAN, 8); text('NEW SENTENCE', W / 2, HUD + 11, 13, CYAN, 'center', ARC); noGlow(); }
+      if (fresh < 0.35) { const k = 1 - fresh / 0.35; x += k * k * 320; ctx.globalAlpha = 1 - k; }   // slides in from the right
+    }
+    text(sentence.a, x, y, size, '#ffffff'); x += wa + 10;
+    if (fresh < 2.4) { ctx.fillStyle = 'rgba(255,210,74,' + (0.25 + 0.2 * Math.sin(fresh * 12)).toFixed(3) + ')'; rr(x - 4, y - 21, blank + 8, 42, 9); }
+    ctx.fillStyle = '#1a2146'; rr(x, y - 17, blank, 34, 7);
+    ctx.strokeStyle = GOLD; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+    ctx.beginPath(); ctx.roundRect(x, y - 17, blank, 34, 7); ctx.stroke(); ctx.setLineDash([]);
+    text('?', x + blank / 2, y + 1, 22, GOLD, 'center');
+    x += blank + 10;
+    text(sentence.b, x, y, size, '#ffffff');
+    ctx.globalAlpha = 1;
+  }
+  text('Left side: the joining word alone.', MX + 8, HUD + 76, 14, CYAN, 'left', FONT, 'bold');
+  text('Right side: a comma, then the joining word.', W - MX - 8, HUD + 76, 14, GOLD, 'right', FONT, 'bold');
+}
+
+function drawMaze() {
+  // the floor: notebook paper after dark, with faint ruled lines
+  ctx.fillStyle = '#12162b'; ctx.fillRect(0, HUD + BANNER, W, BOARD - BANNER);
+  ctx.fillStyle = 'rgba(77,225,255,.08)';
+  for (let y = 1; y < MR * 2; y++) ctx.fillRect(MX, MY + y * S / 2, MC * S, 1);
+  // the comma half is tinted gold
+  ctx.fillStyle = 'rgba(255,210,74,.07)'; ctx.fillRect(MX + 12 * S, MY, 11 * S, MR * S);
+  // walls: a bright edge first, then a dark middle, so each wall reads as a glowing tube
+  const edge = party ? FLASH[Math.floor(now / 0.08) % 4] : WALL;
+  ctx.fillStyle = edge;
+  for (let y = 0; y < MR; y++) for (let x = 0; x < MC; x++) {
+    if (!wall(x, y)) continue;
+    rr(MX + x * S + 2, MY + y * S + 2, S - 4, S - 4, 9);
+    // join neighbouring wall squares so walls read as bars, not dots
+    if (x + 1 < MC && wall(x + 1, y)) ctx.fillRect(MX + x * S + S - 8, MY + y * S + 2, 16, S - 4);
+    if (y + 1 < MR && wall(x, y + 1)) ctx.fillRect(MX + x * S + 2, MY + y * S + S - 8, S - 4, 16);
+  }
+  ctx.fillStyle = '#0c1030';
+  for (let y = 0; y < MR; y++) for (let x = 0; x < MC; x++) {
+    if (!wall(x, y)) continue;
+    rr(MX + x * S + 5, MY + y * S + 5, S - 10, S - 10, 6);
+    if (x + 1 < MC && wall(x + 1, y)) ctx.fillRect(MX + x * S + S - 8, MY + y * S + 5, 16, S - 10);
+    if (y + 1 < MR && wall(x, y + 1)) ctx.fillRect(MX + x * S + 5, MY + y * S + S - 8, S - 10, 16);
+  }
+  const live = !solved;
+  for (const p of PADS) {
+    const x = sx(p.x), y = sy(p.y), bad = p.flash && now - p.flash < 0.6;
+    ctx.globalAlpha = live ? 1 : 0.45;
+    const ww = width(p.word, 13), hw = p.comma ? Math.max(19, (ww + 30) / 2) : 19;   // comma 7 + space 7 + word + 8 each side
+    ctx.fillStyle = bad ? RED : p.comma ? GOLD : CYAN; rr(x - hw, y - 14, hw * 2, 28, 9);
+    ctx.fillStyle = bad ? '#4a1620' : p.comma ? '#3a2c08' : '#1a2146'; rr(x - hw + 2, y - 12, hw * 2 - 4, 24, 7);
+    if (p.comma) {
+      text(',', x - hw + 11, y - 3, 22, GOLD, 'center', 'Georgia, serif');
+      text(p.word, x - hw + 22, y + 1, 13, '#ffffff', 'left');
+    } else text(p.word, x, y + 1, 14, '#ffffff', 'center');
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawStar(x, y, r1, r2, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) { const r = i % 2 ? r2 : r1, a = rot + i * Math.PI / 5 - Math.PI / 2; ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); }
+  ctx.closePath(); ctx.fill();
+}
+function drawPower() {
+  if (!power) return;
+  const x = sx(power.x), y = sy(power.y), t = now - power.at, grow = Math.min(1, t / 0.3), pulse = 1 + 0.12 * Math.sin(now * 8);
+  ctx.fillStyle = 'rgba(77,225,255,.18)'; ctx.beginPath(); ctx.arc(x, y, 17 * pulse * grow, 0, 7); ctx.fill();
+  glow(CYAN, 14); ctx.fillStyle = FLASH[Math.floor(now / 0.12) % 4];
+  drawStar(x, y, 13 * pulse * grow, 5.5 * pulse * grow, now * 2); noGlow();
+  ctx.fillStyle = '#ffffff'; drawStar(x, y, 5 * grow, 2.2 * grow, now * 2);
+}
+
+function drawMovers() {
+  drawPower();
+  // drones: a pink ring with a rotor bar and a red eye. They go grey while they are frozen.
+  for (const d of drones) {
+    const q = pos(d), x = sx(q.x), y = sy(q.y), out = now < d.stunUntil;
+    const bob = Math.sin(now * 6 + d.id * 2) * 1.5;
+    ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.ellipse(x, y + 13, 11, 3.5, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = out ? '#5a6594' : PINK; ctx.beginPath(); ctx.arc(x, y + bob, 13, 0, 7); ctx.fill();
+    ctx.fillStyle = out ? '#1c2140' : '#3b1838'; ctx.beginPath(); ctx.arc(x, y + bob, 10.5, 0, 7); ctx.fill();
+    ctx.strokeStyle = out ? '#5a6594' : '#c9d2ea'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x - 17, y - 12 + bob); ctx.lineTo(x + 17, y - 12 + bob); ctx.stroke();
+    if (!out) glow(RED, 8);
+    ctx.fillStyle = out ? '#3a4266' : '#ff3b3b'; ctx.beginPath(); ctx.arc(x, y + bob, 5.5, 0, 7); ctx.fill();
+    noGlow();
+    if (!out) { ctx.fillStyle = '#ffd0cb'; ctx.beginPath(); ctx.arc(x - 1.5, y - 1.5 + bob, 1.8, 0, 7); ctx.fill(); }
+  }
+  // the player: a folded paper note with eyes
+  const q = pos(player), x = sx(q.x), y = sy(q.y), f = player.face;
+  const blink = now < freezeUntil && Math.floor(now * 8) % 2 === 0;
+  const inv = shielded(), left5 = invUntil - now, fading = inv && left5 < 1.5 && Math.floor(now * 10) % 2 === 0;
+  if (inv) {
+    // a shield bubble with a ring that runs down as the shield wears off
+    ctx.fillStyle = 'rgba(77,225,255,' + (fading ? 0.08 : 0.2) + ')'; ctx.beginPath(); ctx.arc(x, y, 22, 0, 7); ctx.fill();
+    glow(CYAN, 12); ctx.strokeStyle = fading ? '#ffffff' : FLASH[Math.floor(now / 0.1) % 4]; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(x, y, 22, -Math.PI / 2, -Math.PI / 2 + 6.283 * Math.max(0, left5 / POWER_TIME)); ctx.stroke(); noGlow();
+  }
+  if (!blink) {
+    const body = inv && !fading ? FLASH[Math.floor(now / 0.1) % 4] : GREEN;
+    glow(inv ? CYAN : GREEN, inv ? 16 : 8); ctx.fillStyle = body; rr(x - 13, y - 13, 26, 26, 7); noGlow();
+    ctx.fillStyle = '#1f8a48'; ctx.beginPath(); ctx.moveTo(x + 13, y - 5); ctx.lineTo(x + 5, y - 13); ctx.lineTo(x + 13, y - 13); ctx.fill();
+    const ex = f.x * 4, ey = f.y * 4, ox = f.y ? 5 : 0, oy = f.x ? 5 : 0;
+    for (const m of [-1, 1]) {
+      ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(x + ex + ox * m, y + ey + oy * m, 3.8, 0, 7); ctx.fill();
+      ctx.fillStyle = '#0b0e1d'; ctx.beginPath(); ctx.arc(x + ex * 1.3 + ox * m, y + ey * 1.3 + oy * m, 1.9, 0, 7); ctx.fill();
+    }
+  }
+}
+
+function drawParty() {
+  if (!party) return;
+  const a = now - party.at, cx = W / 2, cy = HUD + BANNER + (BOARD - BANNER) * 0.5, big = party.text, D = party.dur;
+  if (a < 0.3) { ctx.fillStyle = 'rgba(255,210,74,' + (0.5 * (1 - a / 0.3)).toFixed(3) + ')'; ctx.fillRect(0, HUD, W, BOARD); }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, HUD + BANNER, W, BOARD - BANNER); ctx.clip();   // keep the rays off the sentence strip
+  ctx.globalAlpha = a > D - 0.4 ? Math.max(0, 1 - (a - (D - 0.4)) / 0.4) : 1;
+  ctx.translate(cx, cy);
+  ctx.save(); ctx.rotate(a * 1.2);
+  for (let i = 0; i < 12; i++) {
+    ctx.fillStyle = i % 2 ? 'rgba(77,225,255,.16)' : 'rgba(255,210,74,.2)';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, 360, i * Math.PI / 6, i * Math.PI / 6 + 0.27); ctx.fill();
+  }
+  ctx.restore();
+  const s = a < 0.25 ? 2.4 - 1.4 * (a / 0.25) : 1 + 0.05 * Math.sin(a * 14);
+  ctx.scale(s, s);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0b0e1d';
+  ctx.font = 'bold 60px ' + BIG; ctx.lineWidth = 12; ctx.strokeText(big, 0, 0);
+  glow(GOLD, 18); ctx.fillStyle = FLASH[Math.floor(a / 0.08) % 4]; ctx.fillText(big, 0, 0); noGlow();
+  if (party.sub) {
+    ctx.font = 'bold 26px ' + ARC; ctx.lineWidth = 7; ctx.strokeText(party.sub, 0, 52);
+    ctx.fillStyle = '#ffffff'; ctx.fillText(party.sub, 0, 52);
+  }
+  ctx.restore();
+}
+
+function drawBoard() {
+  ctx.save(); ctx.beginPath(); ctx.rect(0, HUD, W, BOARD); ctx.clip();
+  drawBanner(); drawMaze(); drawMovers();
+  for (const b of bits) { ctx.globalAlpha = Math.max(0, 1 - b.life / b.max); ctx.fillStyle = b.c; ctx.fillRect(b.x, b.y, b.s, b.s); }
+  ctx.globalAlpha = 1;
+  for (const f of floats) {
+    const a = (now - f.at) / 0.9;
+    ctx.globalAlpha = 1 - a;
+    text(f.t, f.x, f.y - a * 34, 18, f.c, 'center', ARC);
+  }
+  ctx.globalAlpha = 1;
+  drawParty();
+  // scanlines, like an old picture tube
+  ctx.fillStyle = 'rgba(0,0,0,.13)';
+  for (let y = 0; y < BOARD; y += 3) ctx.fillRect(0, HUD + y, W, 1);
+  ctx.restore();
+}
+
+function drawHud() {
+  const pad = n => String(n).padStart(6, '0'), y0 = HUD / 2 + 1;
+  ctx.fillStyle = '#0b0e1d'; ctx.fillRect(0, 0, W, HUD);
+  ctx.fillStyle = CYAN; ctx.fillRect(0, HUD - 2, W, 2);
+  glow(GOLD, 8); text('RUN-ON RUN', 14, y0, 18, GOLD, 'left', ARC); noGlow();
+  text('SCORE ' + pad(score), 138, y0, 17, '#ffffff', 'left', ARC);
+  text('LEFT ' + left, 278, y0, 17, CYAN, 'left', ARC);
+  text('MISS ' + mistakes, 366, y0, 17, mistakes ? RED : CALM, 'left', ARC);
+  text('STREAK ' + streak, 454, y0, 17, streak >= 2 ? GOLD : CALM, 'left', ARC);
+  text('LIVES', 566, y0, 17, lives < LIVES ? RED : CALM, 'left', ARC);
+  for (let i = 0; i < LIVES; i++) {
+    ctx.fillStyle = i < lives ? GREEN : '#2a3152';
+    rr(628 + i * 18, y0 - 7, 13, 13, 3);
+  }
+  text('HI ' + pad(Math.max(hi, score)), W - 12, y0, 17, PINK, 'right', ARC);
+
+  const y = HUD + BOARD;
+  ctx.fillStyle = '#0b0e1d'; ctx.fillRect(0, y, W, MSGH);
+  ctx.fillStyle = '#2a3566'; ctx.fillRect(0, y, W, 2);
+  if (msg && now < msg.until) {
+    const lines = wrap(msg.text, W - 40, 16);
+    lines.slice(0, 2).forEach((l, i) => text(l, W / 2, y + MSGH / 2 + 1 + (i - (Math.min(lines.length, 2) - 1) / 2) * 19, 16, msg.color, 'center'));
+  }
+}
+
+function panel(lines, minH) {
+  // lines: [text, size, color, weight, gapAfter, font]
+  const pw = 700; let ph = 44;
+  const laid = lines.map(([t, size, color, weight, gap, font]) => {
+    const ls = wrap(t, pw - 60, size, weight); ph += ls.length * (size + 7) + (gap || 0);
+    return { ls, size, color, weight, gap: gap || 0, font };
+  });
+  const textH = ph;
+  if (minH && ph < minH) ph = minH;
+  const px = (W - pw) / 2, py = HUD + (BOARD - ph) / 2;
+  ctx.fillStyle = 'rgba(5,7,18,.7)'; ctx.fillRect(0, HUD, W, BOARD);
+  glow(CYAN, 18); ctx.fillStyle = CYAN; rr(px - 2, py - 2, pw + 4, ph + 4, 14); noGlow();
+  ctx.fillStyle = '#0e1226'; rr(px, py, pw, ph, 12);
+  let y = py + 22 + (ph - textH) / 2;
+  for (const b of laid) {
+    for (const l of b.ls) { text(l, W / 2, y + (b.size + 7) / 2, b.size, b.color, 'center', b.font || FONT, b.weight); y += b.size + 7; }
+    y += b.gap;
+  }
+}
+
+function drawOverlay() {
+  const ink = '#ffffff', soft = '#b9c4e6';
+  const blink = Math.floor(now * 2.2) % 2 ? GOLD : '#ffffff';
+  if (state === 'title') {
+    const head = t => [t, 30, GOLD, 'bold', 14, BIG];
+    const P = [
+      [
+        ['RUN-ON RUN', 46, GOLD, 'bold', 16, BIG],
+        ['The drones are after you.', 22, ink, 'bold', 4],
+        ['Join each sentence before they catch you.', 22, ink, 'bold', 0]
+      ], [
+        head('THE RULE'),
+        ['A compound sentence is two full sentences joined by a comma and a joining word.', 20, ink, 'bold', 14],
+        ['"I was tired, so I went to bed early."', 21, GREEN, 'bold', 14],
+        ['Joining words: and, but, so, or, for, nor, yet.', 18, soft, 'normal', 0]
+      ], [
+        head('WHEN TO SKIP THE COMMA'),
+        ['If the second part is not a full sentence, leave the comma out.', 20, ink, 'bold', 14],
+        ['"Dev grabbed his bag and ran to the bus."', 21, GREEN, 'bold', 14],
+        ['"Ran to the bus" cannot stand alone, so no comma.', 18, soft, 'normal', 0]
+      ], [
+        head('HOW TO PLAY'),
+        ['Read the sentence at the top. Run to the joining word that fits.', 20, ink, 'bold', 14],
+        ['Left side: the word alone.', 20, CYAN, 'bold', 4],
+        ['Right side: a comma and the word.', 20, GOLD, 'bold', 14],
+        ['Steer with the arrow keys or WASD. Sound on or off: M.', 18, soft, 'normal', 0]
+      ], [
+        head('DRONES AND POINTS'),
+        ['Right word: The drones freeze for a moment.', 20, GREEN, 'bold', 6],
+        ['Wrong word: You get one more sentence to join.', 20, PINK, 'bold', 6],
+        ['Three catches end the run.', 20, RED, 'bold', 6],
+        ['Grab the star: ' + POWER_TIME + ' seconds where drones cannot catch you.', 20, CYAN, 'bold', 14],
+        ['Get ' + STREAK_AT + ' right in a row for a big bonus.', 20, GOLD, 'bold', 0]
+      ]
+    ];
+    const last = page === PAGES - 1;
+    const dots = P.map((_, i) => (i === page ? '[' + (i + 1) + ']' : ' ' + (i + 1) + ' ')).join(' ');
+    panel(P[page].concat([
+      ['', 6, ink, 'bold', 14],
+      [last ? 'PRESS SPACE TO BEGIN' : 'PRESS SPACE FOR MORE', 20, blink, 'bold', 6, ARC],
+      [dots, 15, CYAN, 'bold', 2, ARC],
+      [(page ? 'LEFT ARROW: BACK     ' : '') + 'ENTER: SKIP TO THE GAME', 13, soft, 'bold', 0, ARC]
+    ]), 380);
+  } else if (state === 'over' || state === 'won') {
+    const won = state === 'won';
+    const L = [[won ? 'ALL SENTENCES JOINED!' : 'CAUGHT!', 34, won ? GREEN : RED, 'bold', 6, BIG]];
+    L.push([overText, 17, ink, 'bold', 6]);
+    L.push(['SCORE ' + score + (score && score >= hi ? '   NEW HIGH SCORE!' : '   HIGH ' + hi), 19, GOLD, 'bold', 6, ARC]);
+    L.push([won
+      ? 'Misses: ' + mistakes + '    Time: ' + Math.round(elapsed) + ' s    Best streak: ' + bestStreak + '    Lives bonus: +' + lifeBonus
+      : 'Sentences joined: ' + done + '    Misses: ' + mistakes + '    Best streak: ' + bestStreak, 16, soft, 'bold', won && best ? 2 : 10]);
+    if (won && best) L.push(['Your cleanest win so far: ' + best.mistakes + (best.mistakes === 1 ? ' miss, ' : ' misses, ') + best.time + ' s', 15, soft, 'normal', 10]);
+    if (misses.length) {
+      L.push(['Look at these again. This is how they should be written:', 15, soft, 'normal', 2]);
+      misses.slice(-4).forEach(m => L.push([m, 16, ink, 'bold', 0]));
+      L[L.length - 1][4] = 12;
+    }
+    L.push(['PRESS SPACE TO PLAY AGAIN', 19, blink, 'bold', 0, ARC]);
+    panel(L);
+  } else if (now < freezeUntil) {
+    const gx = W / 2, gy = MY + MR * S / 2 - 46;
+    ctx.fillStyle = 'rgba(11,14,29,.85)'; rr(gx - 96, gy - 19, 192, 38, 8);
+    text('GET READY', gx, gy + 1, 26, GOLD, 'center', ARC);
+  }
+}
+
+// ---------- loop ----------
+let lastT = 0;
+function frame(t) {
+  const dt = Math.min(0.1, (t - lastT) / 1000 || 0); lastT = t; now = t / 1000;
+  if (state === 'play') update(dt);
+  effects(dt);
+  musicTick();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (now < shakeUntil) ctx.translate((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
+  drawBoard();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawHud(); drawOverlay();
+  requestAnimationFrame(frame);
+}
+reset(); state = 'title';
+requestAnimationFrame(frame);
+
+window.__runOnRun = {
+  get page() { return page; }, PAGES, get newAt() { return newAt; },
+  get state() { return state; }, get player() { return player; }, get drones() { return drones; }, get sentence() { return sentence; },
+  get solved() { return solved; }, get left() { return left; }, get done() { return done; }, get mistakes() { return mistakes; },
+  get lives() { return lives; }, get msg() { return msg && msg.text; }, get misses() { return misses; },
+  get score() { return score; }, get hi() { return hi; }, get streak() { return streak; }, get party() { return party; },
+  get muted() { return muted; }, get power() { return power; }, get invUntil() { return invUntil; }, spawnPower, get lifeBonus() { return lifeBonus; },
+  bank: BANK, pads: PADS, wall, MC, MR, START, turn, action, pick, update,
+  setSentence(i) { sentence = BANK[i]; solved = null; },            // test helpers
+  parkDrones() { for (const d of drones) d.stunUntil = Infinity; },
+  noFreeze() { freezeUntil = 0; }
+};
+</script>
+</body>
+</html>
